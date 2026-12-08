@@ -110,6 +110,44 @@ let _unsubscribe = zero.connection().subscribe(|state| {
 zero.connection().connect(ConnectAuth::Set(new_token))?;
 ```
 
+### Browser client
+
+For `wasm32-unknown-unknown`, enable `web-transport` instead of
+`tokio-transport`, `tls`, and `sqlite`. Keep `serde` for the named queries
+and mutators above. The same generated schema runs in the browser window:
+
+```rust
+use zero_client::web_transport::{BrowserScheduler, BrowserSocketFactory};
+
+let zero = Zero::new(
+    schema::schema(), Some(user_id.clone()), vec![CLOSE_ISSUE.mutator()],
+    ZeroOptions {
+        cache_url: Some("https://zero.example.com".into()),
+        user_id: Some(user_id), auth: Some(token), storage: ZeroStorage::Memory,
+        ..ZeroOptions::default()
+    },
+    Rc::new(BrowserScheduler), Some(Rc::new(BrowserSocketFactory)),
+)?;
+let issues = zero.live(&OPEN_ISSUES.with(ProjectArgs { project_id: "p1".into() }), &Ttl::default())?;
+```
+
+For example, in a Leptos component, keep the client and view alive for
+the component's lifetime and copy live updates into a signal:
+
+```rust
+use leptos::prelude::*;
+
+let rows = RwSignal::new_local(Vec::<Issue>::new());
+let _remove = issues.add_listener(move |issues, _| rows.set(issues.clone()));
+let _client = StoredValue::new_local((zero, issues));
+```
+
+The browser handles TLS. A page can forward `visibilitychange` to
+`zero.set_visible(!document.hidden())`. While the client is trying to
+reconnect it accepts optimistic edits. As on native, it rejects new edits
+once its disconnect timeout expires or it disconnects because the page is
+hidden. Reloading the page discards all rows and pending edits.
+
 ## API at a glance
 
 The [API reference](https://docs.rs/zero-client) documents every item. An
@@ -143,14 +181,15 @@ The default build has no dependencies. Each of these is opt-in:
 | ----------------- | -------------------------------------------------------------------------------- |
 | `tokio-transport` | `tokio_transport`: a scheduler and a WebSocket transport on tokio                |
 | `tls`             | `wss://` for that transport, with rustls on `ring`                               |
+| `web-transport`   | `web_transport`: browser clocks, timers, randomness, and WebSockets              |
 | `sqlite`          | `ZeroStorage::Sqlite`, on the system `libsqlite3`                                |
 | `sqlite-bundled`  | `sqlite`, with SQLite compiled in                                                |
 | `serde`           | `define`: typed `define_query` and `define_mutator`, and serde for `json::Value` |
 
 **Without the `sqlite` feature the client keeps nothing across restarts**:
 the default storage is memory only, so a restarted app starts with no
-synced rows and no pending mutations. Without `tokio-transport`, bring your
-own event loop with `client::Scheduler` and `client::SocketFactory`.
+synced rows and no pending mutations. Without either transport, native apps
+bring their own event loop with `client::Scheduler` and `client::SocketFactory`.
 
 `ZeroStorage::Sqlite { directory: None }` keeps each app's databases in a
 folder of its own: `~/Library/Application Support/<bundle ID>/Zero` on

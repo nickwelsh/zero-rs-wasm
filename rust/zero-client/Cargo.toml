@@ -15,6 +15,8 @@ categories = ["database", "web-programming::websocket"]
 [features]
 # `tokio_transport`: a scheduler and a WebSocket transport on tokio.
 tokio-transport = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
+# Browser clocks, randomness and WebSockets on wasm32-unknown-unknown.
+web-transport = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys"]
 # `wss://` for the tokio transport: rustls on `ring`, with webpki roots.
 tls = [
   "tokio-transport",
@@ -53,6 +55,19 @@ tokio = { version = "1", default-features = false, features = [
 tokio-tungstenite = { version = "0.30", default-features = false, features = [
   "connect",
 ], optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+  "BinaryType",
+  "CloseEvent",
+  "Crypto",
+  "MessageEvent",
+  "Performance",
+  "WebSocket",
+  "Window",
+] }
 
 [package.metadata.docs.rs]
 all-features = true
