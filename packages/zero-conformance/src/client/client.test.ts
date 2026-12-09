@@ -1,7 +1,7 @@
 import {test} from 'vitest';
 import {emitVectors} from '../vectors.ts';
 import {
-  runScenario,
+  recordAuthScenario,
   START_TIME,
   type Scenario,
   type StepResult,
@@ -13,7 +13,7 @@ type Case = Scenario & {expect: StepResult[]};
 test('client scenarios', {timeout: 600_000}, async () => {
   const cases: Case[] = [];
   for (const scenario of scenarios) {
-    cases.push({...scenario, expect: await runScenario(scenario)});
+    cases.push(await recordAuthScenario(scenario));
   }
   emitVectors(
     'client',

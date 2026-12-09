@@ -2768,6 +2768,8 @@ impl Engine {
             State::Disconnected(r) if r.client_kind() == Some(ClientErrorKind::NoSocketOrigin) => {
                 *self.mutation_rejection.borrow_mut() = None;
             }
+            // A credential refresh can resume pending mutations. Reject only new ones.
+            State::NeedsAuth(r) => *self.mutation_rejection.borrow_mut() = Some(r.clone()),
             State::Disconnected(r) | State::Error(r) | State::Closed(r) => {
                 *self.mutation_rejection.borrow_mut() = Some(r.clone());
                 self.mutation_tracker.reject_all_outstanding_mutations(r);

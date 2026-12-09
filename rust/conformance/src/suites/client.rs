@@ -106,8 +106,16 @@ fn run_scenario(case: &Value, file: &Value) -> Result<Outcome, String> {
     let runner = Runner::new(case.clone(), start_time, schema)?;
     let actual = runner.run();
     let expected = case.arr("expect")?;
-    match first_mismatch(case, expected, &actual) {
+    // For an edit in NeedsAuth, JS also records the entire scenario with the
+    // caller rejecting new edits. Pending edits must still replay unchanged.
+    let read_only = if case.get("expectReadOnlyAuth").is_some() {
+        case.arr("expectReadOnlyAuth")?
+    } else {
+        expected
+    };
+    match first_mismatch(case, read_only, &actual) {
         Some(m) => Err(m),
+        None if read_only != expected => Ok(Outcome::Exception("read-only needs-auth")),
         None => Ok(Outcome::Pass),
     }
 }
