@@ -1297,6 +1297,10 @@ export class ReplicacheImpl<MD extends MutatorDefs = {}> {
     this.#fireOnUpdateNeeded(reason);
   }
 
+  includePersistedPeersOnNextPush(): void {
+    this.#includePersistedPeers = true;
+  }
+
   /**
    * Push pushes pending changes to the {@link pushURL}.
    *
@@ -1314,8 +1318,7 @@ export class ReplicacheImpl<MD extends MutatorDefs = {}> {
    * errors the first error will reject the returned promise. Subsequent errors
    * will not be reflected in the promise.
    */
-  push({now = false, includePersistedPeers = false} = {}): Promise<void> {
-    this.#includePersistedPeers ||= includePersistedPeers;
+  push({now = false} = {}): Promise<void> {
     return throwIfError(this.#pushConnectionLoop.send(now));
   }
 
