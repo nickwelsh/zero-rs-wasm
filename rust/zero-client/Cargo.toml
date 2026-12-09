@@ -70,11 +70,8 @@ js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", optional = true, features = [
   "BinaryType",
   "CloseEvent",
-  "Crypto",
   "MessageEvent",
-  "Performance",
   "WebSocket",
-  "Window",
 ] }
 
 [package.metadata.docs.rs]

@@ -72,6 +72,16 @@ export const mutators = defineMutators({
     close: defineMutator(async ({tx, args}: {tx: AnyTx; args: string}) => {
       await tx.mutate.issue.update({id: args, closed: true});
     }),
+    advanceTime: defineMutator(
+      async ({tx, args}: {tx: AnyTx; args: string}) => {
+        const issue = await tx.run(zql.issue.where('id', args).one());
+        if (!issue) throw new Error('Issue not found');
+        await tx.mutate.issue.update({
+          id: args,
+          createdAt: issue.createdAt + 1,
+        });
+      },
+    ),
   },
 });
 

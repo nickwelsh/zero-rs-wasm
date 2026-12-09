@@ -923,6 +923,7 @@ name = "zero-codegen-tests"
 version = "0.0.0"
 dependencies = [
  "futures-channel",
+ "js-sys",
  "serde",
  "wasm-bindgen",
  "wasm-bindgen-futures",

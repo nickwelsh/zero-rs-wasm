@@ -1,4 +1,4 @@
-//! Clocks, timers and WebSockets on the browser window that owns the client.
+//! Clocks, timers and WebSockets in the browser window or worker that owns the client.
 //! Enable `web-transport` on `wasm32-unknown-unknown`. Both `ws://` and
 //! `wss://` use the browser's WebSocket implementation.
 
@@ -6,20 +6,29 @@ use crate::client::{
     Scheduler, SocketConnection, SocketEvents, SocketFactory, SocketMessage, Timer, timer_delay,
 };
 use std::rc::Rc;
-use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket, Window};
+use wasm_bindgen::{JsCast, closure::Closure, prelude::wasm_bindgen};
+use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
 
-fn window() -> Window {
-    web_sys::window().expect("web-transport needs a browser window")
+// These globals have the same contract on Window and WorkerGlobalScope.
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = crypto, js_name = getRandomValues)]
+    fn random_values(bytes: &mut [u8]);
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn performance_now() -> f64;
+    #[wasm_bindgen(js_name = setTimeout)]
+    fn set_timeout(callback: &js_sys::Function, ms: i32) -> i32;
+    #[wasm_bindgen(js_name = setInterval)]
+    fn set_interval(callback: &js_sys::Function, ms: i32) -> i32;
+    #[wasm_bindgen(js_name = clearTimeout)]
+    fn clear_timeout(id: i32);
+    #[wasm_bindgen(js_name = queueMicrotask)]
+    fn queue_microtask(callback: &js_sys::Function);
 }
 
 pub(crate) fn random_seed() -> u64 {
     let mut bytes = [0; 8];
-    window()
-        .crypto()
-        .expect("window.crypto")
-        .get_random_values_with_u8_array(&mut bytes)
-        .expect("crypto.getRandomValues");
+    random_values(&mut bytes);
     u64::from_le_bytes(bytes)
 }
 
@@ -31,8 +40,8 @@ struct BrowserTimer(i32);
 
 impl Timer for BrowserTimer {
     fn cancel(&self) {
-        // Timeouts and intervals share one ID space on a Window.
-        window().clear_timeout_with_handle(self.0);
+        // Timeouts and intervals share one ID space on this global.
+        clear_timeout(self.0);
     }
 }
 
@@ -42,35 +51,25 @@ impl Scheduler for BrowserScheduler {
     }
 
     fn monotonic_now(&self) -> f64 {
-        window().performance().expect("window.performance").now()
+        performance_now()
     }
 
     fn schedule(&self, ms: f64, action: Box<dyn FnOnce()>) -> Box<dyn Timer> {
         // The engine can discard the handle and still expect the task to run.
         // Give the browser ownership until the timer fires or is cancelled.
         let callback = Closure::once(action).into_js_value();
-        let id = window()
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                callback.unchecked_ref(),
-                timer_delay(ms) as i32,
-            )
-            .expect("setTimeout");
+        let id = set_timeout(callback.unchecked_ref(), timer_delay(ms) as i32);
         Box::new(BrowserTimer(id))
     }
 
     fn schedule_repeating(&self, ms: f64, action: Box<dyn FnMut()>) -> Box<dyn Timer> {
         let callback = Closure::wrap(action).into_js_value();
-        let id = window()
-            .set_interval_with_callback_and_timeout_and_arguments_0(
-                callback.unchecked_ref(),
-                timer_delay(ms) as i32,
-            )
-            .expect("setInterval");
+        let id = set_interval(callback.unchecked_ref(), timer_delay(ms) as i32);
         Box::new(BrowserTimer(id))
     }
 
     fn checkpoint(&self, action: Box<dyn FnOnce()>) {
-        window().queue_microtask(Closure::once_into_js(action).unchecked_ref());
+        queue_microtask(Closure::once_into_js(action).unchecked_ref());
     }
 }
 

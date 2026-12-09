@@ -33,7 +33,7 @@ impl PartialEq for ViewEntry {
 }
 
 impl ViewEntry {
-    fn new(row: Row) -> Self {
+    pub(crate) fn new(row: Row) -> Self {
         ViewEntry {
             row,
             relationships: Vec::new(),

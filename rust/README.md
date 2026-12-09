@@ -162,6 +162,74 @@ Use HTTPS or localhost for Web Locks. `zero.close().await?` drains writes and
 releases the lock; `zero.delete().await?` instead deletes the replica under
 that lock, including pending edits. Browser storage quotas and eviction apply.
 
+### Editing from multiple tabs
+
+Use `shared::open_shared_client` or its JS export `openSharedClient` for a
+persistent app that opens in several tabs. Each tab gets an asynchronous
+handle; a module SharedWorker owns one Rust client, WebSocket and IndexedDB
+lease. The crate supplies the worker. In your `wasm-bindgen --target web`
+module, export a factory that registers your normal Rust definitions:
+
+```rust
+use wasm_bindgen::prelude::*;
+use zero_client::{client::ZeroOptions, shared::SharedReplica};
+
+#[wasm_bindgen(js_name = openSharedReplica)]
+pub async fn open_replica(cache: String, key: String, user: Option<String>, auth: Option<String>)
+    -> Result<SharedReplica, JsError>
+{
+    SharedReplica::open(schema::schema(), user.clone(), vec![Box::new(OPEN_ISSUES)],
+        vec![CLOSE_ISSUE.mutator()], ZeroOptions {
+            cache_url: Some(cache), storage_key: Some(key), user_id: user, auth,
+            ..Default::default()
+        }).await
+}
+```
+
+Serve the generated glue, `.wasm` and `snippets/` together on the same
+origin. Keep DOM startup in the tab, outside the module's Wasm start hook:
+this module initializes in both a window and a worker. Use the same module
+URL, cache URL, storage key, user ID and **non-secret** login generation in
+all tabs of a session. Use distinct storage keys for unrelated backends.
+
+```js
+import init, {openSharedClient} from './app.js';
+await init();
+const client = await openSharedClient(
+  new URL('./app.js', import.meta.url).href,
+  cacheURL,
+  storageKey,
+  userID,
+  sessionID,
+  token,
+);
+const stop = await client.subscribe('issues.open', queryArgs, render);
+const local = await client.mutate('issue.close', issueID, onServerOutcome);
+// local.type === 'success' means the optimistic change committed to IndexedDB.
+stop();
+await client.close(); // other tabs keep working
+```
+
+Rust tabs can pass `QUERY.with(args)` to `SharedClient::subscribe_request`
+with the same context as the worker and receive generated row types. Keep the
+returned subscription alive. `mutate_request(MUTATOR.with(args), ...)` uses
+the same mutation definitions. See the [Rust consumer](codegen-tests/examples/indexeddb_reload.rs).
+
+The handle reattaches and restores active subscriptions after worker loss.
+If the worker disappears after receiving a mutation but before replying,
+`mutate` rejects with `MutationOutcomeUnknownError`. Read the recovered view;
+**do not resubmit the edit**. Server confirmation is separate. A lost server
+callback reports an unknown outcome even when the queue syncs later.
+
+Use `onConnection` to observe `needs-auth` and `setAuth(newToken)` to refresh
+the shared credential. On logout, `await client.endSession()` closes the
+attached handles and drains local writes; it does not revoke credentials or
+erase the user's pending edits. End the login in your auth provider as usual
+and use a new generation on next login. A competing generation cannot take
+the writer's lock. On browsers without module SharedWorkers, Web Locks or
+secure IndexedDB, opening fails. Show that sharing is unavailable; the
+client never substitutes memory or an independent writer.
+
 ## API at a glance
 
 The [API reference](https://docs.rs/zero-client) documents every item. An

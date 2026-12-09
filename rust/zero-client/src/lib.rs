@@ -15,8 +15,8 @@
 //! - `tokio-transport`: the `tokio_transport` module, a scheduler and a
 //!   WebSocket transport on tokio and `tokio-tungstenite`.
 //! - `tls`: `wss://` for the tokio transport, with rustls on `ring`.
-//! - `web-transport`: `web_transport`, the browser window's clocks, timers,
-//!   WebSockets and random seed on `wasm32-unknown-unknown`.
+//! - `web-transport`: `web_transport`, clocks, timers, WebSockets and random
+//!   seeds in a browser window or worker on `wasm32-unknown-unknown`.
 //! - `sqlite`: SQLite storage, `ZeroStorage::Sqlite`, on the system
 //!   `libsqlite3`; `sqlite-bundled` compiles SQLite in.
 //! - `serde`: the `define` module, typed named queries and mutators
@@ -111,6 +111,9 @@ pub mod protocol;
 #[warn(missing_docs)]
 pub mod query;
 pub mod schema;
+#[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+#[warn(missing_docs)]
+pub mod shared;
 pub mod sort;
 pub mod strings;
 #[warn(missing_docs)]
