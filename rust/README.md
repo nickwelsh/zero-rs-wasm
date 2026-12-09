@@ -204,7 +204,11 @@ const client = await openSharedClient(
   token,
 );
 const stop = await client.subscribe('issues.open', queryArgs, render);
-const local = await client.mutate('issue.close', issueID, onServerOutcome);
+const local = await client.mutate(
+  'issue.close',
+  {id: issueID},
+  onServerOutcome,
+);
 // local.type === 'success' means the optimistic change committed to IndexedDB.
 stop();
 await client.close(); // other tabs keep working
@@ -216,10 +220,13 @@ returned subscription alive. `mutate_request(MUTATOR.with(args), ...)` uses
 the same mutation definitions. See the [Rust consumer](codegen-tests/examples/indexeddb_reload.rs).
 
 The handle reattaches and restores active subscriptions after worker loss.
-If the worker disappears after receiving a mutation but before replying,
-`mutate` rejects with `MutationOutcomeUnknownError`. Read the recovered view;
-**do not resubmit the edit**. Server confirmation is separate. A lost server
-callback reports an unknown outcome even when the queue syncs later.
+If the replacement app rejects a query, only that subscription ends; its
+listener receives an `error` result. If the worker disappears or misses a
+mutation's reply deadline, `mutate` rejects with `MutationOutcomeUnknownError`.
+If the edit ran but its IndexedDB flush failed, `mutate` rejects with
+`MutationNotPersistedError`. In either case **do not resubmit the edit**:
+the server can still apply it. The server callback remains active until a
+server result arrives or the link is lost, in which case it reports an unknown outcome.
 
 Use `onConnection` to observe `needs-auth` and `setAuth(newToken)` to refresh
 the shared credential. On logout, `await client.endSession()` closes the

@@ -362,7 +362,15 @@ impl SharedReplica {
             );
         });
         if matches!(local, MutationOutcome::Success { .. }) {
-            wasm_bindgen_futures::JsFuture::from(self.host.flush()).await?;
+            wasm_bindgen_futures::JsFuture::from(self.host.flush())
+                .await
+                .map_err(|e| {
+                    // Host::flush rejects with a JsError. The edit ran before
+                    // this barrier, so its separate server result is still due.
+                    let error: js_sys::Error = e.unchecked_into();
+                    error.set_name("MutationNotPersistedError");
+                    error
+                })?;
         }
         Ok(json::stringify(&local.to_json()))
     }

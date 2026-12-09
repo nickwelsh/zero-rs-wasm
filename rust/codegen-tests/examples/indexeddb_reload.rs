@@ -43,10 +43,15 @@ pub async fn open_shared_replica(
     user_id: Option<String>,
     auth: Option<String>,
 ) -> Result<SharedReplica, JsError> {
+    // After token rotation the replacement worker only exposes the by-ID query.
+    let mut queries: Vec<Box<dyn zero_client::define::NamedQuery<()>>> = vec![Box::new(BY_ID)];
+    if auth.as_deref() == Some("shared-test-reader") {
+        queries.push(Box::new(OPEN));
+    }
     SharedReplica::open(
         test_schema::schema(),
         (),
-        vec![Box::new(OPEN), Box::new(BY_ID)],
+        queries,
         vec![CREATE.mutator(), ADVANCE.mutator()],
         ZeroOptions {
             cache_url: Some(cache_url),

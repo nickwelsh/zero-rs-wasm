@@ -14,6 +14,39 @@ async function listen(server, t) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+async function serveBundle(t, workerSetup, setupArg) {
+  const dir = 'target/indexeddb-web/';
+  const assets = new Map([
+    ['/', '<!doctype html><title>Shared worker test</title>'],
+  ]);
+  for (const file of [
+    'indexeddb_reload.js',
+    'indexeddb_reload_bg.wasm',
+    ...globSync('snippets/**/*.js', {cwd: dir}),
+  ]) {
+    let body = readFileSync(dir + file);
+    if (workerSetup && file.endsWith('/shared.js')) {
+      body =
+        `if (typeof document === 'undefined' && !self.onconnect) (${workerSetup})(${JSON.stringify(setupArg)});\n` +
+        body;
+    }
+    assets.set('/' + file, body);
+  }
+  return listen(
+    createServer((req, res) => {
+      if (!assets.has(req.url)) return res.writeHead(404).end();
+      const mime =
+        req.url === '/'
+          ? 'text/html'
+          : req.url.endsWith('.wasm')
+            ? 'application/wasm'
+            : 'text/javascript';
+      res.writeHead(200, {'content-type': mime}).end(assets.get(req.url));
+    }),
+    t,
+  );
+}
+
 for (const engine of [chromium, firefox, webkit])
   for (const crash of [false, true]) {
     test(
@@ -62,48 +95,19 @@ for (const engine of [chromium, firefox, webkit])
           t,
         );
 
-        const dir = 'target/indexeddb-web/';
-        const assets = new Map([
-          ['/', '<!doctype html><title>Shared worker test</title>'],
-        ]);
-        for (const file of [
-          'indexeddb_reload.js',
-          'indexeddb_reload_bg.wasm',
-          ...globSync('snippets/**/*.js', {cwd: dir}),
-        ]) {
-          assets.set('/' + file, readFileSync(dir + file));
-        }
-        if (crash) {
-          // Stop at the actual output boundary, after the IDB commit but before the
-          // tab learns that its second edit was saved. Never patch the Rust store.
-          const worker = [...assets.keys()].find(f => f.endsWith('/shared.js'));
-          assert.ok(worker);
-          assets.set(
-            worker,
-            `
-        if (typeof document === 'undefined') {
-        const send = MessagePort.prototype.postMessage;
-        let saves = 0;
-        MessagePort.prototype.postMessage = function(message, ...args) {
-          if (message.type === 'saved' && ++saves === 2) { self.close(); return; }
-          return send.call(this, message, ...args);
-        };
-        }
-      ` + assets.get(worker),
-          );
-        }
-        const origin = await listen(
-          createServer((req, res) => {
-            if (!assets.has(req.url)) return res.writeHead(404).end();
-            const mime =
-              req.url === '/'
-                ? 'text/html'
-                : req.url.endsWith('.wasm')
-                  ? 'application/wasm'
-                  : 'text/javascript';
-            res.writeHead(200, {'content-type': mime}).end(assets.get(req.url));
-          }),
+        const origin = await serveBundle(
           t,
+          crash &&
+            function () {
+              // Stop after the IDB commit but before the tab learns it was saved.
+              const send = MessagePort.prototype.postMessage;
+              let saves = 0;
+              MessagePort.prototype.postMessage = function (message, ...args) {
+                if (message.type === 'saved' && ++saves === 2)
+                  return self.close();
+                return send.call(this, message, ...args);
+              };
+            },
         );
 
         const browser = await engine.launch({
@@ -165,6 +169,15 @@ for (const engine of [chromium, firefox, webkit])
           ),
         );
         assert.equal(connections, 1);
+        if (crash) {
+          await b.evaluate(() =>
+            shared.subscribe('issues.open', undefined, (_, state, error) => {
+              window.listState = state;
+              window.listError = error?.message;
+            }),
+          );
+          await b.waitForFunction(() => listState === 'complete');
+        }
         // Only the refreshed credential can write. The tab which supplies it
         // closes before sync; in the crash case the worker itself is gone too.
         await a.evaluate(() => shared.setAuth('shared-test-writer'));
@@ -198,6 +211,9 @@ for (const engine of [chromium, firefox, webkit])
           await b.waitForFunction(
             old => source !== old && value === 42 && result === 'cached',
             original,
+          );
+          await b.waitForFunction(
+            () => listState === 'error' && /Unknown query/.test(listError),
           );
         } else {
           for (const outcome of await Promise.all(
@@ -258,3 +274,106 @@ for (const engine of [chromium, firefox, webkit])
       },
     );
   }
+
+for (const fault of ['slow worker operation', 'IndexedDB quota failure']) {
+  test(
+    `chromium: ${fault} preserves the server result and the live handle`,
+    {timeout: 90000},
+    async t => {
+      const slow = fault === 'slow worker operation';
+      const origin = await serveBundle(
+        t,
+        function (slow) {
+          if (slow) {
+            // Delay startup beyond the request deadline while the worker can answer pings.
+            const request = LockManager.prototype.request;
+            LockManager.prototype.request = async function (...args) {
+              LockManager.prototype.request = request;
+              await new Promise(resolve => setTimeout(resolve, 32000));
+              return request.apply(this, args);
+            };
+          } else {
+            const put = IDBObjectStore.prototype.put;
+            IDBObjectStore.prototype.put = function (row, key) {
+              if (key?.includes('mutation'))
+                throw new DOMException(
+                  'Test storage quota',
+                  'QuotaExceededError',
+                );
+              return put.call(this, row, key);
+            };
+          }
+          const send = MessagePort.prototype.postMessage;
+          MessagePort.prototype.postMessage = function (m, ...args) {
+            const deliver = () => send.call(this, m, ...args);
+            if (m.type === 'server' || (slow && m.type === 'saved'))
+              return navigator.locks.request('release-replies', deliver);
+            return deliver();
+          };
+        },
+        slow,
+      );
+      const browser = await chromium.launch({
+        executablePath: process.env.CHROME_BIN,
+      });
+      t.after(() => browser.close());
+      const page = await browser.newPage();
+      await page.goto(origin);
+      const cache =
+        process.env.ZERO_E2E_URL?.replace(/^ws/, 'http') ??
+        'http://127.0.0.1:4848';
+      const id = randomUUID();
+      const original = await page.evaluate(
+        async ({cache, id}) => {
+          const url = '/indexeddb_reload.js';
+          const {default: init, openSharedClient} = await import(url);
+          await init();
+          window.client = await openSharedClient(
+            url,
+            cache,
+            id,
+            'shared-test-user',
+            'test',
+            'shared-test-writer',
+          );
+          await client.subscribe('issues.byID', id, (row, state) => {
+            window.title = row?.title;
+            window.state = state;
+          });
+          return client.clientID;
+        },
+        {cache, id},
+      );
+      await page.waitForFunction(() => state === 'complete');
+      // Release the real server result (and any delayed commit reply) only
+      // after the caller has received its local error, regardless of scheduling.
+      const error = await page.evaluate(
+        id =>
+          navigator.locks.request('release-replies', async () => {
+            try {
+              await client.mutate(
+                'issue.create',
+                {id, title: 'One edit'},
+                r => {
+                  window.serverResult = r;
+                },
+              );
+            } catch (e) {
+              return {name: e.name, message: e.message};
+            }
+          }),
+        id,
+      );
+      assert.equal(
+        error?.name,
+        slow ? 'MutationOutcomeUnknownError' : 'MutationNotPersistedError',
+      );
+      if (!slow) assert.match(error.message, /quota/i);
+      await page.waitForFunction(
+        () => window.serverResult?.type === 'success' && title === 'One edit',
+      );
+      await page.evaluate(() => client.setAuth('shared-test-writer'));
+      assert.equal(await page.evaluate(() => client.clientID), original);
+    },
+  );
+}

@@ -49,6 +49,8 @@ function serve() {
       const send = message => port.postMessage({...message, id: m.id});
       try {
         let value;
+        // Liveness is independent of importing the app, opening or draining IDB.
+        if (m.type === 'ping') return send({type: 'reply'});
         if (m.type === 'attach') {
           ports.set(port, {visible: m.visible, detach});
           if (!opening) {
@@ -79,18 +81,24 @@ function serve() {
               );
               break;
             case 'subscribe':
-              views.set(
-                m.sub,
-                replica.watch(m.name, m.args, (data, result, error) =>
-                  port.postMessage({
-                    type: 'value',
-                    sub: m.sub,
-                    data,
-                    result,
-                    error,
-                  }),
-                ),
-              );
+              try {
+                views.set(
+                  m.sub,
+                  replica.watch(m.name, m.args, (data, result, error) =>
+                    port.postMessage({
+                      type: 'value',
+                      sub: m.sub,
+                      data,
+                      result,
+                      error,
+                    }),
+                  ),
+                );
+              } catch (error) {
+                if (!m.restore) throw error;
+                // A replacement app can reject one formerly valid query.
+                value = {watchError: String(error)};
+              }
               break;
             case 'unsubscribe':
               views.get(m.sub)?.();
@@ -132,15 +140,18 @@ function serve() {
             case 'settled':
               value = await replica.settle();
               break;
-            case 'ping':
-              break;
             default:
               throw new Error('Unknown worker request');
           }
         }
         send({type: m.type === 'mutate' ? 'saved' : 'reply', value});
       } catch (error) {
-        send({type: 'error', message: String(error)});
+        const notPersisted =
+          m.type === 'mutate' && error?.name === 'MutationNotPersistedError';
+        send({
+          type: notPersisted ? 'notPersisted' : 'error',
+          message: String(error),
+        });
       } finally {
         if (m.type === 'detach' || m.type === 'endSession') port.close();
       }
@@ -186,6 +197,12 @@ export async function openPort(module, cache, key, user, session, token) {
     clientID;
   let retryDelay = 250;
 
+  function unknownMutation() {
+    const error = new Error('Worker did not reply; mutation outcome unknown');
+    error.name = 'MutationOutcomeUnknownError';
+    return error;
+  }
+
   function lost(link) {
     if (link !== current) return;
     current = undefined;
@@ -194,11 +211,7 @@ export async function openPort(module, cache, key, user, session, token) {
     link.port.close();
     const error = new Error('Shared worker disconnected');
     for (const [id, p] of link.pending) {
-      const unknown = new Error(
-        'Worker did not reply; mutation outcome unknown',
-      );
-      unknown.name = 'MutationOutcomeUnknownError';
-      p.reject(p.type === 'mutate' ? unknown : error);
+      p.reject(p.type === 'mutate' ? unknownMutation() : error);
       link.pending.delete(id);
     }
     // A durable local result need not have reached the server yet.
@@ -224,7 +237,13 @@ export async function openPort(module, cache, key, user, session, token) {
       return Promise.reject(new Error('Shared worker disconnected'));
     const id = ++next;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => lost(link), 20000);
+      let timer;
+      if (type === 'ping') timer = setTimeout(() => lost(link), 20000);
+      if (type === 'mutate')
+        timer = setTimeout(() => {
+          link.pending.delete(id);
+          reject(unknownMutation());
+        }, 20000);
       link.pending.set(id, {
         type,
         resolve: v => {
@@ -240,8 +259,8 @@ export async function openPort(module, cache, key, user, session, token) {
       link.port.postMessage({type, id, ...fields});
     });
   }
-  const register = (link, sub, v) =>
-    call(link, v.type, {sub, name: v.name, args: v.args});
+  const register = (link, sub, v, restore = false) =>
+    call(link, v.type, {sub, name: v.name, args: v.args, restore});
   function connect() {
     if (closed) return Promise.reject(new Error('Shared client is closed'));
     if (current) return current.ready;
@@ -284,14 +303,21 @@ export async function openPort(module, cache, key, user, session, token) {
         f?.(m.value);
         return;
       }
+      // A pre-apply failure has no server result, even if the caller timed out.
+      if (m.type === 'error') link.servers.delete(m.id);
       const p = link.pending.get(m.id);
       if (!p) return;
       link.pending.delete(m.id);
-      if (m.type === 'error') {
-        link.servers.delete(m.id);
-        p.reject(new Error(m.message));
+      if (m.type === 'error') p.reject(new Error(m.message));
+      else if (m.type === 'notPersisted') {
+        const error = new Error(`Edit applied but not persisted: ${m.message}`);
+        error.name = 'MutationNotPersistedError';
+        p.reject(error);
       } else p.resolve(m.value);
     };
+    // Some browsers never signal port termination. Probe even during the first
+    // attach and final detach; a slow operation is not evidence of worker loss.
+    heartbeat = setInterval(() => call(link, 'ping').catch(() => {}), 10000);
     link.ready = (async () => {
       try {
         const attached = await call(link, 'attach', {
@@ -301,14 +327,17 @@ export async function openPort(module, cache, key, user, session, token) {
         clientID = attached.clientID;
         token = attached.auth;
         // Restore subscriptions, never mutation requests.
-        await Promise.all([...views].map(([sub, v]) => register(link, sub, v)));
+        await Promise.all(
+          [...views].map(async ([sub, v]) => {
+            const result = await register(link, sub, v, true);
+            if (result?.watchError && views.delete(sub))
+              queueMicrotask(() =>
+                v.notify(undefined, 'error', new Error(result.watchError)),
+              );
+          }),
+        );
         established = true;
         retryDelay = 250;
-        // Port termination is silent in some browsers, even with live views.
-        heartbeat = setInterval(
-          () => call(link, 'ping').catch(() => {}),
-          10000,
-        );
         return link;
       } catch (e) {
         lost(link);
@@ -330,7 +359,6 @@ export async function openPort(module, cache, key, user, session, token) {
     closed = true;
     token = undefined;
     clearTimeout(retry);
-    clearInterval(heartbeat);
     window.removeEventListener('pagehide', hide);
     document.removeEventListener('visibilitychange', visibility);
     views.clear();
