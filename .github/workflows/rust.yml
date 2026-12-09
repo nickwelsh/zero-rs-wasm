@@ -166,6 +166,16 @@ jobs:
         env:
           ZERO_E2E_URL: ws://127.0.0.1:4848
         run: cargo test -p zero-client --features tokio-transport,sqlite-bundled --test walking_skeleton --test client_e2e --locked -- --nocapture
+      - name: Browser client against zero-cache
+        working-directory: rust
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          WASM_BINDGEN_TEST_TIMEOUT: '60'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(cargo tree --locked --target wasm32-unknown-unknown -p wasm-bindgen --depth 0 --prefix none | cut -d' ' -f2)
+          cargo install wasm-bindgen-cli --locked --version "${version#v}"
+          CHROMEDRIVER=$(command -v chromedriver) cargo test --locked --target wasm32-unknown-unknown -p zero-codegen-tests --test browser -- --include-ignored
       - name: zero-cache log
         if: failure()
         run: cat "$RUNNER_TEMP/server.log"

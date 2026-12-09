@@ -41,7 +41,6 @@ use crate::schema::Schema;
 use crate::strings;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::hash::{BuildHasher, Hasher};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -84,17 +83,32 @@ pub(crate) fn reconnect_backoff_ms(failed_attempts: u32, max_ms: f64, random: f6
     (ceiling / 2.0 + random * ceiling / 2.0).round()
 }
 
+#[cfg(all(
+    feature = "web-transport",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+use crate::web_transport::random_seed;
+
+#[cfg(not(all(
+    feature = "web-transport",
+    target_arch = "wasm32",
+    target_os = "unknown"
+)))]
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    h.finish()
+}
+
 thread_local! {
-    static RNG: Cell<u64> = Cell::new({
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0),
-        );
-        h.finish() | 1
-    });
+    static RNG: Cell<u64> = Cell::new(random_seed() | 1);
 }
 
 /// A random 64-bit number (xorshift64*, seeded per thread from the OS).
