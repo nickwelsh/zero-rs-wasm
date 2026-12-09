@@ -1,6 +1,28 @@
 // wasm-bindgen copies this module beside the application's web bundle. The
 // same URL is the worker entry point, so the app need not ship a worker stub.
 const version = 'zero-shared-v1';
+
+// Define a data property even for a relationship named __proto__.
+export function defineField(row, name, value) {
+  Object.defineProperty(row, name, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function parseOutcome(json) {
+  const outcome = JSON.parse(json);
+  if (
+    outcome.error?.type === 'app' &&
+    !Object.hasOwn(outcome.error, 'details')
+  ) {
+    outcome.error.details = undefined;
+  }
+  return outcome;
+}
+
 function appURL(url) {
   const app = new URL(url, location.href);
   if (
@@ -88,7 +110,10 @@ function serve() {
                     port.postMessage({
                       type: 'value',
                       sub: m.sub,
-                      data,
+                      // Older tabs read JSON; structured clone retains undefined.
+                      ...(m.structured
+                        ? {view: data}
+                        : {data: JSON.stringify(data)}),
                       result,
                       error,
                     }),
@@ -105,10 +130,11 @@ function serve() {
               views.delete(m.sub);
               break;
             case 'mutate':
-              value = JSON.parse(
+              value = parseOutcome(
                 await replica.edit(m.name, m.args, json => {
-                  if (!detached && m.report)
-                    send({type: 'server', value: JSON.parse(json)});
+                  if (!detached && m.report) {
+                    send({type: 'server', value: parseOutcome(json)});
+                  }
                 }),
               );
               break;
@@ -260,7 +286,13 @@ export async function openPort(module, cache, key, user, session, token) {
     });
   }
   const register = (link, sub, v, restore = false) =>
-    call(link, v.type, {sub, name: v.name, args: v.args, restore});
+    call(link, v.type, {
+      sub,
+      name: v.name,
+      args: v.args,
+      restore,
+      structured: true,
+    });
   function connect() {
     if (closed) return Promise.reject(new Error('Shared client is closed'));
     if (current) return current.ready;
@@ -291,9 +323,9 @@ export async function openPort(module, cache, key, user, session, token) {
         views
           .get(m.sub)
           ?.notify(
-            m.data == null ? undefined : JSON.parse(m.data),
+            typeof m.data === 'string' ? JSON.parse(m.data) : m.view,
             m.result,
-            m.error == null ? undefined : JSON.parse(m.error),
+            typeof m.error === 'string' ? JSON.parse(m.error) : undefined,
           );
         return;
       }

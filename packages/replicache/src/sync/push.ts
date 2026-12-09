@@ -7,8 +7,9 @@ import type {Store} from '../dag/store.ts';
 import {
   DEFAULT_HEAD_NAME,
   type LocalMetaDD31,
+  commitChain,
   commitIsLocalDD31,
-  localMutations,
+  commitIsSnapshot,
 } from '../db/commit.ts';
 import type {FrozenJSONValue} from '../frozen-json.ts';
 import {
@@ -116,39 +117,41 @@ export async function push(
   pusher: Pusher,
   schemaVersion: string,
   pushVersion: typeof PUSH_VERSION_SDD | typeof PUSH_VERSION_DD31,
+  persistedPeers: readonly LocalMetaDD31[] = [],
 ): Promise<PusherResult | undefined> {
-  // Find pending commits between the base snapshot and the main head and push
-  // them to the data layer.
-  const pending = await withRead(store, async dagRead => {
+  const chain = await withRead(store, async dagRead => {
     const mainHeadHash = await dagRead.getHead(DEFAULT_HEAD_NAME);
     if (!mainHeadHash) {
       throw new Error('Internal no main head');
     }
-    return localMutations(mainHeadHash, dagRead);
-    // Important! Don't hold the lock through an HTTP request!
+    return commitChain(mainHeadHash, dagRead);
   });
-
-  if (pending.length === 0) {
-    return undefined;
+  const snapshot = chain.pop();
+  assert(snapshot && commitIsSnapshot(snapshot), 'Expected a base snapshot');
+  const known = persistedPeers.length
+    ? {...snapshot.meta.lastMutationIDs}
+    : undefined;
+  const pushMutations: FrozenMutationV1[] = [];
+  for (const commit of chain.reverse()) {
+    assert(commitIsLocalDD31(commit), 'Internal non local pending commit');
+    const m = commit.meta;
+    pushMutations.push(convertDD31(m));
+    if (known) known[m.clientID] = m.mutationID;
   }
-
-  // Commit.pending gave us commits in head-first order; the bindings
-  // want tail first (in mutation id order).
-  pending.reverse();
-
+  if (known) {
+    // Disk can lag behind the live snapshot or overlap its pending chain.
+    // Append only the unseen suffix of each peer's stream, in commit order.
+    for (const m of persistedPeers) {
+      if (m.mutationID > (known[m.clientID] ?? 0)) {
+        pushMutations.push(convertDD31(m));
+      }
+    }
+  }
+  if (!pushMutations.length) return undefined;
   assert(
     pushVersion === PUSH_VERSION_DD31,
     'Expected pushVersion to be PUSH_VERSION_DD31',
   );
-
-  const pushMutations: FrozenMutationV1[] = [];
-  for (const commit of pending) {
-    if (commitIsLocalDD31(commit)) {
-      pushMutations.push(convertDD31(commit.meta));
-    } else {
-      throw new Error('Internal non local pending commit');
-    }
-  }
   assert(clientGroupID, 'Expected clientGroupID to be defined');
   const pushReq: PushRequestV1 = {
     profileID,

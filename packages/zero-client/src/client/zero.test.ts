@@ -4567,6 +4567,61 @@ describe('CRUD', () => {
   const makeZero = () =>
     zeroForTest({schema: {...schema, enableLegacyMutators: true}});
 
+  test('a survivor pushes pending peer edits on reconnect and retries them after rate limiting', async () => {
+    const a = makeZero();
+    const b = zeroForTest({userID: a.userID, schema: a.schema});
+    await a.triggerConnected();
+    await b.triggerConnected();
+    await a.mutate.issue.insert({id: 'processed'});
+    await b.triggerPoke({lastMutationIDChanges: {[a.clientID]: 1}});
+    await tickAFewTimes(vi);
+
+    await b.triggerClose();
+    await b.socket; // The handshake has started with B's current cookie.
+    await a.mutate.issue.insert({id: 'second'});
+    await a.mutate.issue.insert({id: 'third'});
+    await a.persist();
+    await a.close();
+
+    await b.triggerConnected();
+    await tickAFewTimes(vi);
+    const socket = await b.socket;
+    const sent = () =>
+      socket.messages.flatMap(raw => {
+        const message = JSON.parse(raw);
+        return message[0] === 'push'
+          ? valita
+              .parse(message, pushMessageSchema)[1]
+              .mutations.map(m => [m.clientID, m.id])
+          : [];
+      });
+    expect(sent()).toEqual([
+      [a.clientID, 2],
+      [a.clientID, 3],
+    ]);
+    socket.messages.length = 0;
+    // The server accepts the first peer edit in this batch but limits the next.
+    await b.triggerPoke({lastMutationIDChanges: {[a.clientID]: 2}});
+    await b.triggerError({
+      kind: ErrorKind.MutationRateLimited,
+      message: 'Rate limit exceeded',
+      origin: ErrorOrigin.Server,
+    });
+    await tickAFewTimes(vi);
+    expect(sent()).toEqual([]);
+
+    await b.mutate.issue.insert({id: 'survivor'});
+    await tickAFewTimes(vi);
+    expect(socket.closed).toBe(false);
+    expect(sent().sort()).toEqual(
+      [
+        [a.clientID, 3],
+        [b.clientID, 1],
+      ].sort(),
+    );
+    await b.close();
+  });
+
   test('create', async () => {
     const z = makeZero();
     const zql = createBuilder(schema);

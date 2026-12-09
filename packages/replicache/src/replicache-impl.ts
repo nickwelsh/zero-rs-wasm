@@ -19,8 +19,10 @@ import {StoreImpl} from './dag/store-impl.ts';
 import {ChunkNotFoundError, mustGetHeadHash, type Store} from './dag/store.ts';
 import {
   baseSnapshotFromHash,
+  commitFromHash,
   DEFAULT_HEAD_NAME,
   isLocalMetaDD31,
+  localMutationsGreaterThan,
   type LocalMeta,
 } from './db/commit.ts';
 import {readFromDefaultHead} from './db/read.ts';
@@ -64,7 +66,7 @@ import {
   initClientGC,
 } from './persist/client-gc.ts';
 import {initClientGroupGC} from './persist/client-group-gc.ts';
-import {disableClientGroup} from './persist/client-groups.ts';
+import {disableClientGroup, getClientGroup} from './persist/client-groups.ts';
 import {
   ClientStateNotFoundError,
   initClientV6,
@@ -313,6 +315,7 @@ export class ReplicacheImpl<MD extends MutatorDefs = {}> {
 
   #pullConnectionLoop: ConnectionLoop;
   #pushConnectionLoop: ConnectionLoop;
+  #includePersistedPeers = false;
 
   /**
    * The duration between each periodic {@link pull}. Setting this to `null`
@@ -1204,11 +1207,16 @@ export class ReplicacheImpl<MD extends MutatorDefs = {}> {
     const profileID = await this.#profileIDPromise;
     const {clientID} = this;
     const clientGroupID = await this.#clientGroupIDPromise;
-    return this.#wrapInOnlineCheck(async () => {
+    const includePeers = this.#includePersistedPeers;
+    this.#includePersistedPeers = false;
+    const ok = await this.#wrapInOnlineCheck(async () => {
       const {result: pusherResult} = await this.#wrapInReauthRetries(
         async (requestID: string, requestLc: LogContext) => {
           try {
             this.#changeSyncCounters(1, 0);
+            const peers = includePeers
+              ? await this.#persistedPeerMutations(clientGroupID)
+              : [];
             const pusherResult = await push(
               requestID,
               this.memdag,
@@ -1219,6 +1227,7 @@ export class ReplicacheImpl<MD extends MutatorDefs = {}> {
               this.pusher,
               this.schemaVersion,
               PUSH_VERSION_DD31,
+              peers,
             );
             return {
               result: pusherResult,
@@ -1249,6 +1258,33 @@ export class ReplicacheImpl<MD extends MutatorDefs = {}> {
       // pending mutations.
       return httpRequestInfo.httpStatusCode === 200;
     }, 'Push');
+    if (!ok && includePeers) this.#includePersistedPeers = true;
+    return ok;
+  }
+
+  async #persistedPeerMutations(clientGroupID: ClientGroupID) {
+    if (this.#storageFailure) return [];
+    try {
+      return await withRead(this.perdag, async read => {
+        const group = await getClientGroup(clientGroupID, read);
+        if (!group || group.disabled) return [];
+        const limits: Record<ClientID, number> = {};
+        for (const [id, last] of Object.entries(group.mutationIDs)) {
+          const acked = group.lastServerAckdMutationIDs[id] ?? 0;
+          if (id !== this.clientID && last > acked) limits[id] = acked;
+        }
+        if (!Object.keys(limits).length) return [];
+        const head = await commitFromHash(group.headHash, read);
+        const commits = await localMutationsGreaterThan(head, limits, read);
+        return commits.reverse().map(c => c.meta);
+      });
+    } catch (e) {
+      const failure = getStorageFailure(e);
+      if (!failure) throw e;
+      // A failed peer read must not block this tab's in-memory mutations.
+      this.#reportStorageFailure(failure);
+      return [];
+    }
   }
 
   #handleVersionNotSupportedResponse(response: VersionNotSupportedResponse) {
@@ -1259,6 +1295,10 @@ export class ReplicacheImpl<MD extends MutatorDefs = {}> {
       reason.versionType = response.versionType;
     }
     this.#fireOnUpdateNeeded(reason);
+  }
+
+  includePersistedPeersOnNextPush(): void {
+    this.#includePersistedPeers = true;
   }
 
   /**

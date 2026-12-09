@@ -1608,6 +1608,9 @@ export class Zero<
     // it'll use more resources on the server
     if (kind === ErrorKind.MutationRateLimited) {
       this.#lastMutationIDsSent.clear();
+      // The rejected edit may exist only on disk. Let the next ordinary push
+      // retry it; sending again immediately would defeat the rate limit.
+      this.#rep.includePersistedPeersOnNextPush();
       lc.error?.(kind, 'Mutation rate limited', {message});
       return;
     }
@@ -1917,7 +1920,9 @@ export class Zero<
       throw attempt.abortReason;
     }
     this.#mutationTracker.onConnected(this.#lastMutationIDReceived);
-    // push any outstanding mutations on reconnect.
+    // A closing peer may have persisted after our last refresh. Push its
+    // pending edits without changing the snapshot used for this handshake.
+    this.#rep.includePersistedPeersOnNextPush();
     this.#rep.push().catch(() => {});
   }
 

@@ -23,6 +23,9 @@ use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen(module = "/src/shared.js")]
 extern "C" {
+    #[wasm_bindgen(js_name = defineField)]
+    fn define_field(row: &JsValue, name: &str, value: &JsValue);
+
     #[wasm_bindgen(typescript_type = "SharedBrowserClient")]
     /// A tab's asynchronous handle to a shared replica.
     pub type SharedClient;
@@ -74,7 +77,7 @@ extern "C" {
 
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = r#"
-export type SharedMutationOutcome = {type:'success', data?:unknown} | {type:'error', error:{type:'zero'|'app', message:string, details?:unknown}};
+export type SharedMutationOutcome = {type:'success', data?:unknown} | {type:'error', error:{type:'zero', message:string} | {type:'app', message:string, details:unknown}};
 export interface SharedBrowserClient {
   readonly clientID: string;
   subscribe(name: string, args: unknown, notify: (value: unknown, result: 'unknown'|'cached'|'complete'|'error', error?: unknown) => void): Promise<() => void>;
@@ -188,7 +191,7 @@ impl SharedClient {
             },
         )
         .into_js_value();
-        let args = js_args(query.args().first())?;
+        let args = json_to_js(query.args().first())?;
         self.subscribe(query.name(), args, notify.unchecked_ref())
             .await
             .map(SharedSubscription)
@@ -200,13 +203,30 @@ impl SharedClient {
         request: MutateRequest,
         on_server: Option<Function>,
     ) -> Result<JsValue, JsValue> {
-        self.mutate(&request.name, js_args(request.args.as_ref())?, on_server)
+        self.mutate(&request.name, json_to_js(request.args.as_ref())?, on_server)
             .await
     }
 }
 
-fn js_args(value: Option<&Value>) -> Result<JsValue, JsValue> {
+fn json_to_js(value: Option<&Value>) -> Result<JsValue, JsValue> {
     value.map_or(Ok(JsValue::UNDEFINED), |v| JSON::parse(&json::stringify(v)))
+}
+
+// Columns are JSON. Relationships are view values: a selected, empty `one`
+// is an own property whose value is undefined, which JSON cannot represent.
+fn view_to_js(value: &ViewValue) -> JsValue {
+    fn entry(row: &ViewEntry) -> JsValue {
+        let object = json_to_js(Some(&Value::Object((*row.row).clone()))).unwrap_throw();
+        for (name, child) in &row.relationships {
+            define_field(&object, name, &view_to_js(child));
+        }
+        object
+    }
+    match value {
+        ViewValue::Many(rows) => rows.iter().map(entry).collect::<js_sys::Array>().into(),
+        ViewValue::One(row) => row.as_deref().map_or(JsValue::UNDEFINED, entry),
+        ViewValue::Value(v) => json_to_js(Some(v)).unwrap_throw(),
+    }
 }
 
 // Erase the application's context type only at the wasm-bindgen boundary.
@@ -328,7 +348,7 @@ impl SharedReplica {
         let remove = view.add_listener(move |data, result, error| {
             let _ = notify.call3(
                 &JsValue::UNDEFINED,
-                &data.to_json().map(|v| json::stringify(&v)).into(),
+                &view_to_js(data),
                 &result.as_str().into(),
                 &error.map(|e| json::stringify(&e.to_json())).into(),
             );
