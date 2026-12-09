@@ -344,7 +344,33 @@ async function settle() {
 
 let scenarioCount = 0;
 
-export async function runScenario(scenario: Scenario): Promise<StepResult[]> {
+/** Keep the JS trace. For writes attempted in needs-auth, also record what
+ * happens if the caller rejects those writes before invoking the mutator. */
+export async function recordAuthScenario(scenario: Scenario) {
+  const expect = await runScenario(scenario);
+  const hasAuthWrite = scenario.steps.some((step, i) => {
+    const state = expect[i - 1]?.state;
+    return (
+      step.op === 'mutate' &&
+      typeof state === 'object' &&
+      state !== null &&
+      'name' in state &&
+      state.name === 'needs-auth'
+    );
+  });
+  return hasAuthWrite
+    ? {
+        ...scenario,
+        expect,
+        expectReadOnlyAuth: await runScenario(scenario, true),
+      }
+    : {...scenario, expect};
+}
+
+export async function runScenario(
+  scenario: Scenario,
+  rejectNeedsAuthWrites = false,
+): Promise<StepResult[]> {
   vi.useFakeTimers({now: START_TIME});
   // A zero-delay timer runs at the current time. Fake timers push one that is
   // created while timers run to the next millisecond, so work the client
@@ -611,6 +637,14 @@ export async function runScenario(scenario: Scenario): Promise<StepResult[]> {
       }
       case 'mutate': {
         const mutator = lookup(mutators, step.mutator);
+        if (rejectNeedsAuthWrites && z.connectionState.name === 'needs-auth') {
+          const error = {
+            type: 'error',
+            error: {type: 'zero', message: z.connectionState.reason.message},
+          };
+          mutations.set(step.mutation, {client: error, server: error});
+          return;
+        }
         const result = z.mutate(
           mutator(...(step.args === undefined ? [] : [step.args])),
         );

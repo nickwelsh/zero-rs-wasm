@@ -5,13 +5,17 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use zero_client::ast::System;
 use zero_client::client::{
-    ClientErrorKind, ConnectAuth, ConnectionError, ConnectionStatus, Error, Zero, ZeroOptions,
+    ClientErrorKind, ConnectAuth, ConnectionError, ConnectionStatus, Error, MutationOutcome,
+    Mutator, Transaction, Zero, ZeroOptions,
 };
 use zero_client::json::{self, Value};
 use zero_client::protocol::sec_protocols;
+use zero_client::query::AnyQuery;
 use zero_client::schema::Schema;
 use zero_client::testing::{ManualScheduler, MockSocket, MockSocketFactory, RecordingLogSink};
+use zero_client::ttl::Ttl;
 
 struct Harness {
     zero: Zero,
@@ -24,11 +28,16 @@ impl Harness {
         let schema = Schema::from_json(
             &json::parse(
                 r#"{"tables": {"issue": {"name": "issue", "primaryKey": ["id"],
-                    "columns": {"id": {"type": "string"}}}}}"#,
+                    "columns": {"id": {"type": "string"}, "title": {"type": "string"}}}}}"#,
             )
             .unwrap(),
         )
         .unwrap();
+        let rename = Mutator::new("issue.rename", |tx: &Transaction, args, _: &()| {
+            tx.table("issue")
+                .update(args.unwrap().as_object().unwrap())?;
+            Ok(None)
+        });
         let scheduler = ManualScheduler::new(1_700_000_000_000.0);
         let factory = MockSocketFactory::new();
         let options = ZeroOptions {
@@ -41,7 +50,7 @@ impl Harness {
         let zero = Zero::new(
             Arc::new(schema),
             (),
-            vec![],
+            vec![rename],
             options,
             scheduler.clone(),
             Some(factory.clone()),
@@ -159,4 +168,60 @@ fn an_invalid_pair_is_an_error_and_clear_drops_the_token() {
     h.settle();
     assert_eq!(h.factory.sockets().len(), 2);
     assert_eq!(h.auth_token(), None);
+}
+
+#[test]
+fn needs_auth_rejects_edits_until_reconnected() {
+    let h = Harness::new(Some("editor"), Some("old"));
+    h.connected();
+    let query = AnyQuery::new(h.zero.schema().clone(), "issue", System::Client);
+    let view = h.zero.materialize(&query, &Ttl::default()).unwrap();
+    let rows = || view.data().to_json().unwrap();
+    let socket = h.socket();
+    socket.receive_text(r#"["pokeStart",{"pokeID":"p","baseCookie":null}]"#);
+    socket.receive_text(r#"["pokePart",{"pokeID":"p","rowsPatch":[{"op":"put","tableName":"issue","value":{"id":"i1","title":"original"}}]}]"#);
+    socket.receive_text(r#"["pokeEnd",{"pokeID":"p","cookie":"01"}]"#);
+    h.settle();
+
+    let rename = |row: &str| {
+        let result = h
+            .zero
+            .mutate("issue.rename", Some(json::parse(row).unwrap()));
+        h.settle();
+        result
+            .client
+            .result()
+            .expect("client outcome settled")
+            .unwrap()
+    };
+    h.unauthorized();
+    let original = rows();
+    assert_eq!(
+        original,
+        json::parse(r#"[{"id":"i1","title":"original"}]"#).unwrap()
+    );
+    let during = rename(r#"{"id":"i1","title":"during"}"#);
+    let during_rows = rows();
+
+    // Exercise the control even if the NeedsAuth edit was accepted.
+    h.zero
+        .connection()
+        .connect(ConnectAuth::Set("fresh".into()))
+        .unwrap();
+    h.settle();
+    assert_eq!(h.auth_token().as_deref(), Some("fresh"));
+    h.connected();
+    let after = rename(r#"{"id":"i1","title":"after"}"#);
+    assert_eq!(after, MutationOutcome::Success { data: None });
+    assert_eq!(
+        rows(),
+        json::parse(r#"[{"id":"i1","title":"after"}]"#).unwrap()
+    );
+
+    assert!(
+        matches!(during, MutationOutcome::ZeroError { .. }),
+        "expected a client rejection in NeedsAuth, got {during:?}; local view: {}",
+        json::stringify(&during_rows)
+    );
+    assert_eq!(during_rows, original);
 }

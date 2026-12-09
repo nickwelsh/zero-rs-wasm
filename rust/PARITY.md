@@ -291,8 +291,14 @@ model.
 ## Documented differences
 
 Each is counted separately in the conformance report, never as an exact
-match. Both come from what Rust's types can hold, not from the client's
-logic, and are kept on purpose.
+match. In `NeedsAuth`, Rust follows the [public connection contract](https://zero.rocicorp.dev/docs/connection#needs-auth):
+cached reads work, new mutations return a `ZeroError`, and earlier edits
+remain pending. The bundled JS client still accepts new edits. For those
+scenarios, the generator also records the JS trace with the caller rejecting
+new edits. Rust must match that trace, including which edits it replays on
+reconnect.
+
+Two other differences come from what Rust's types can hold:
 
 | Difference      | Why it stays                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
