@@ -9,3 +9,105 @@ implementation. The Swift client (`swift/`) replays every file in `vectors/`.
 
 Each generator is a `*.test.ts` file under `src/` that calls `emitVectors`.
 See `swift/DESIGN.md` for the vector layers.
+
+## Browser client parity
+
+From the repository root, `rust/scripts/browser-parity.sh` runs three separate
+checks:
+
+1. The fork's retained `zero-client` Vitest suite in Chromium.
+2. The JS client scenario generators and protocol vectors, then native Rust
+   replay of the client suites on memory and SQLite. This checks deterministic
+   traces with a manual clock and mock sockets; it does not exercise browser WASM.
+3. Paired browser runs of the fork's JS source and the WASM `openSharedClient`
+   fixture against the same real zero-cache and Postgres. Each side gets a fresh
+   browser context and test row. The two tabs on one side share an origin and
+   storage key. The tests compare views, mutation results and database rows,
+   not IDs, socket counts or callback timing.
+
+Use the setup from the `e2e` job in `.github/workflows/rust.yml`: Node 24,
+`pnpm install --frozen-lockfile`, Playwright browsers and system dependencies,
+the pinned Rust toolchain with `wasm32-unknown-unknown`, and a `wasm-bindgen`
+CLI matching `rust/Cargo.lock`. Start `node packages/zero-conformance/src/e2e/server.ts`
+against **disposable Postgres with logical replication** and wait for `ready`.
+The server **drops and recreates `ZERO_E2E_DB`**. Pass the same `ZERO_E2E_PG`,
+`ZERO_E2E_DB` and cache origin (`ZERO_E2E_URL`) to the tests if overriding defaults.
+
+```sh
+set -o pipefail
+rust/scripts/browser-parity.sh | tee browser-parity.log
+```
+
+The default is Chromium, Firefox and WebKit. Pass engine names to select a
+subset. On pull requests, the Rust end-to-end job runs all paired cases in
+Chromium. Its `Chromium parity (JS vs WASM)` step logs each client's checkpoints
+and fails the job on an unexpected difference. To rerun just one paired case
+after the first build, from `rust/`:
+
+```sh
+VITEST_BROWSER=chromium node --test --test-name-pattern='surviving tab' \
+  codegen-tests/tests/browser/parity/run.mjs
+```
+
+Each paired case prints both clients' named checkpoints, including on failure.
+The run exits nonzero on a broken fixture or unexpected difference and keeps
+running independent cases. The only expected divergence is the documented
+`needs-auth` edit guard: both clients must still replay the earlier pending
+edit on refresh. The two-tab checkpoint allows 30 seconds to converge without
+help from the application; reloading the survivor separately tests whether a
+delayed edit can still reach Postgres. The single-tab reload is **after a
+durability barrier and close**. Neither case simulates storage eviction or a
+browser process crash.
+
+To isolate the two-tab race, run both controlled schedules from `rust/`:
+
+```sh
+VITEST_BROWSER=chromium node --test --test-name-pattern='two-tab ordering' \
+  --test-reporter=spec codegen-tests/tests/browser/parity/run.mjs
+```
+
+B edits first in both schedules. The TCP gate holds B's WebSocket upgrade,
+rejects it, then holds its replacement. A edits and waits for local durability
+either before the rejection or after the replacement arrives. In both cases A
+closes before the gate lets B reach zero-cache. The trace records JS's real
+retry refresh, pushes on B's page socket, both clients' views and the server's
+last mutation ID for each writer (the WASM tabs share one writer).
+
+Both schedules also run with an independent Postgres update. After A closes,
+while B’s handshake is still held, Postgres adds 100 to the same counter the
+two offline edits each incremented by one. Before reconnect, Postgres must
+read 140 and B must still read 41 or 42. After reconnect, B and Postgres must
+both read 142. A value of 141 includes the server update and only one edit;
+42 would miss the server update. Use `--test-name-pattern='with server update'`
+to run only these two cases.
+
+Use `--test-name-pattern='with server deletion'` to delete the row at the same
+handoff instead. B's own edit must return the application error `Issue not
+found`. After the row disappears, the subscribed view must never emit it again
+during recovery. The deletion checkpoints report `[B's value, Postgres value,
+processed edits]`; `[null, null, 2]` means both writes reached the server and
+the row stayed absent at that checkpoint. The count comes from the original
+writers' last mutation IDs. A closed before either write was sent, so its
+callback is unavailable.
+
+Use `--test-name-pattern='with server replacement'` to delete the original
+row and insert `Replacement` under the same ID in a separate commit before B
+can reconnect. The test checks that the ID was absent between commits and
+that B still sees `Counter` while Postgres sees `Replacement` at 900. Each
+reconnect records `[title, counter]` from B and from Postgres. The queued
+`issue.advanceTime` requests carry only the ID: if both run on the replacement,
+both observations should be `["Replacement", 902]`.
+
+Use `--test-name-pattern='fresh-ID replacement'` for the control. The server
+performs the same delete and insert, but gives `Replacement` a new ID; both
+queued mutations still target the old one. B subscribes to both IDs. At each
+checkpoint the test records B and Postgres on the old ID, the number of edits
+processed, and B and Postgres on the fresh ID. After both edits are processed
+the expected values are `[null, null, 2, ["Replacement", 900], ["Replacement", 900]]`.
+
+The first checkpoint allows five seconds after B is connected, its view is
+complete and its own edit has a server result. The same B document then
+reconnects twice: once with immediate success, once after a failed handshake.
+If still behind, B reloads. None of these recovery steps changes the first
+checkpoint. The test stays red if the first reconnect fails to deliver both
+edits.

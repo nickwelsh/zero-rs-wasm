@@ -124,6 +124,8 @@ jobs:
   e2e:
     name: Rust end-to-end (Linux)
     runs-on: ubuntu-24.04
+    env:
+      ZERO_E2E_PG: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -151,8 +153,6 @@ jobs:
         working-directory: rust
         run: cargo test -p zero-client --features tokio-transport,sqlite-bundled --test walking_skeleton --test client_e2e --locked --no-run
       - name: Start zero-cache
-        env:
-          ZERO_E2E_PG: postgresql://postgres:postgres@127.0.0.1:5432/postgres
         run: |
           node packages/zero-conformance/src/e2e/server.ts > "$RUNNER_TEMP/server.log" 2>&1 &
           for _ in $(seq 1 120); do
@@ -179,12 +179,17 @@ jobs:
       - uses: ./.github/actions/playwright-install
       - name: IndexedDB reload and shared-client recovery against zero-cache
         working-directory: rust
-        env:
-          ZERO_E2E_PG: postgresql://postgres:postgres@127.0.0.1:5432/postgres
         run: |
           cargo build --locked --target wasm32-unknown-unknown -p zero-codegen-tests --example indexeddb_reload
           wasm-bindgen --target web --out-dir target/indexeddb-web target/wasm32-unknown-unknown/debug/examples/indexeddb_reload.wasm
           node --test codegen-tests/tests/browser/*.mjs
+      - name: Chromium parity (JS vs WASM)
+        if: github.event_name == 'pull_request'
+        working-directory: rust
+        timeout-minutes: 15
+        env:
+          VITEST_BROWSER: chromium
+        run: node --test --test-reporter=spec codegen-tests/tests/browser/parity/run.mjs
       - name: zero-cache log
         if: failure()
         run: cat "$RUNNER_TEMP/server.log"
