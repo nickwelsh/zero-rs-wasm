@@ -4567,6 +4567,39 @@ describe('CRUD', () => {
   const makeZero = () =>
     zeroForTest({schema: {...schema, enableLegacyMutators: true}});
 
+  test('a survivor with no edits pushes the closed peer’s unacknowledged suffix on reconnect', async () => {
+    const a = makeZero();
+    const b = zeroForTest({userID: a.userID, schema: a.schema});
+    await a.triggerConnected();
+    await b.triggerConnected();
+    await a.mutate.issue.insert({id: 'processed'});
+    await b.triggerPoke({lastMutationIDChanges: {[a.clientID]: 1}});
+    await tickAFewTimes(vi);
+
+    await b.triggerClose();
+    await b.socket; // The handshake has started with B's current cookie.
+    await a.mutate.issue.insert({id: 'second'});
+    await a.mutate.issue.insert({id: 'third'});
+    await a.persist();
+    await a.close();
+
+    await b.triggerConnected();
+    await tickAFewTimes(vi);
+    const sent = (await b.socket).messages.flatMap(raw => {
+      const message = JSON.parse(raw);
+      return message[0] === 'push'
+        ? valita
+            .parse(message, pushMessageSchema)[1]
+            .mutations.map(m => [m.clientID, m.id])
+        : [];
+    });
+    expect(sent).toEqual([
+      [a.clientID, 2],
+      [a.clientID, 3],
+    ]);
+    await b.close();
+  });
+
   test('create', async () => {
     const z = makeZero();
     const zql = createBuilder(schema);

@@ -1917,8 +1917,9 @@ export class Zero<
       throw attempt.abortReason;
     }
     this.#mutationTracker.onConnected(this.#lastMutationIDReceived);
-    // push any outstanding mutations on reconnect.
-    this.#rep.push().catch(() => {});
+    // A closing peer may have persisted after our last refresh. Push its
+    // pending edits without changing the snapshot used for this handshake.
+    this.#rep.push({includePersistedPeers: true}).catch(() => {});
   }
 
   /**
