@@ -12,6 +12,10 @@ mod default_directory;
 mod engine;
 mod error;
 mod event_loop;
+#[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+mod indexed_db;
+#[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+pub use indexed_db::IndexedDb;
 mod inspector;
 mod ivm_branch;
 mod live_view;

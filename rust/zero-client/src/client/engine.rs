@@ -2717,7 +2717,7 @@ impl Engine {
 
     /// The store failed: the client keeps running on what it has in
     /// memory, and tells the app once.
-    fn storage_failed(&self, f: &StorageFailure, opening: bool) {
+    pub(super) fn storage_failed(&self, f: &StorageFailure, opening: bool) {
         if self.storage_failure_reported.replace(true) {
             return;
         }

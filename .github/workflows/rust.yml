@@ -176,6 +176,14 @@ jobs:
           version=$(cargo tree --locked --target wasm32-unknown-unknown -p wasm-bindgen --depth 0 --prefix none | cut -d' ' -f2)
           cargo install wasm-bindgen-cli --locked --version "${version#v}"
           CHROMEDRIVER=$(command -v chromedriver) cargo test --locked --target wasm32-unknown-unknown -p zero-codegen-tests --test browser -- --include-ignored
+      - name: IndexedDB reload against zero-cache
+        working-directory: rust
+        env:
+          ZERO_E2E_PG: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+        run: |
+          cargo build --locked --target wasm32-unknown-unknown -p zero-codegen-tests --example indexeddb_reload
+          wasm-bindgen --target web --out-dir target/indexeddb-web target/wasm32-unknown-unknown/debug/examples/indexeddb_reload.wasm
+          CHROME_BIN=$(command -v google-chrome) node --test codegen-tests/tests/browser/reload.mjs
       - name: zero-cache log
         if: failure()
         run: cat "$RUNNER_TEMP/server.log"
