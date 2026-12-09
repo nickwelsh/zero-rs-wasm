@@ -413,6 +413,12 @@ impl ReplicaDatabase {
         result: Result<(), StorageFailure>,
     ) -> Result<(), StorageFailure> {
         result.inspect_err(|f| self.fail(f.clone()))?;
+        if self.dropped.get() {
+            return Err(StorageFailure::new(
+                super::storage::StorageFailureKind::IoError,
+                "Replica was dropped; its writes are no longer persisted",
+            ));
+        }
         if self.store.is_none() {
             return Err(StorageFailure::new(
                 super::storage::StorageFailureKind::CannotOpen,

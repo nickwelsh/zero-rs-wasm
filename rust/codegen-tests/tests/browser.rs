@@ -10,10 +10,10 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use zero_client::client::{
-    ConnectionState, MutationOutcome, Scheduler, Zero, ZeroOptions, ZeroStorage,
+    ConnectAuth, ConnectionState, MutationOutcome, Scheduler, Zero, ZeroOptions, ZeroStorage,
 };
 use zero_client::ivm::ResultType;
-use zero_client::testing::ManualScheduler;
+use zero_client::testing::{ManualScheduler, MockSocketFactory};
 use zero_client::ttl::Ttl;
 use zero_client::web_transport::{BrowserScheduler, BrowserSocketFactory};
 use zero_codegen_tests::test_schema;
@@ -106,6 +106,76 @@ async fn aborted_batch_fails_flush_and_stops_later_writes() {
         ["kept"]
     );
     restored.delete().await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn flush_tracks_the_replica_across_a_server_reset() {
+    for replace_automatically in [false, true] {
+        let clock = ManualScheduler::new(1.0);
+        let sockets = MockSocketFactory::new();
+        let open = || {
+            let mut options = ZeroOptions {
+                cache_url: Some("http://zero.test".into()),
+                storage_key: Some(format!("reset-{replace_automatically}")),
+                ..Default::default()
+            };
+            if !replace_automatically {
+                options.on_client_state_not_found = Some(Rc::new(|| {}));
+            }
+            Zero::open_indexed_db(
+                test_schema::schema(),
+                (),
+                vec![CREATE.mutator()],
+                options,
+                clock.clone(),
+                Some(sockets.clone()),
+            )
+        };
+        let zero = open().await.unwrap();
+        clock.run_due_timers();
+        let create = |id: &str| {
+            zero.mutate_request(CREATE.with(CreateIssue {
+                id: id.into(),
+                title: id.into(),
+            }))
+        };
+        assert!(matches!(
+            create("before-reset").client.await.unwrap(),
+            MutationOutcome::Success { .. }
+        ));
+        // The reset arrives after flush captures the pending write, before it resumes.
+        let socket = sockets.sockets().pop().unwrap();
+        BrowserScheduler.checkpoint(Box::new(move || {
+            socket.receive_text(
+                r#"["error",{"kind":"InvalidConnectionRequestBaseCookie","message":"reset"}]"#,
+            );
+        }));
+        let pending_flush = zero.flush_storage().await;
+        if !replace_automatically {
+            zero.connection().connect(ConnectAuth::Keep).unwrap();
+        }
+        clock.run_due_timers();
+        assert!(matches!(
+            create("after-reset").client.await.unwrap(),
+            MutationOutcome::Success { .. }
+        ));
+        assert_eq!(zero.flush_storage().await.is_ok(), replace_automatically);
+        assert_eq!(zero.close().await.is_ok(), replace_automatically);
+        assert!(
+            pending_flush.is_err(),
+            "the reset invalidated the first write"
+        );
+
+        let restored = open().await.unwrap();
+        let issues = restored.live(&OPEN.with(()), &Ttl::default()).unwrap();
+        let ids: Vec<_> = issues.value().iter().map(|i| i.id.clone()).collect();
+        if replace_automatically {
+            assert_eq!(ids, ["after-reset"]);
+        } else {
+            assert!(ids.is_empty());
+        }
+        restored.delete().await.unwrap();
+    }
 }
 
 async fn tick() {

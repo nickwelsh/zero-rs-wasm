@@ -111,12 +111,14 @@ impl<C: 'static> Zero<C> {
 
 impl<C: 'static> Zero<C, IndexedDb> {
     /// Returns after all earlier storage batches commit, or the first failure.
+    /// Fails if the server reset the replica those writes belong to.
     pub async fn flush_storage(&self) -> Result<(), StorageFailure> {
+        let database = self.engine().database.clone();
         let result = JsFuture::from(self.storage.replica.flush())
             .await
             .map(|_| ())
             .map_err(failure);
-        self.engine().database.committed(result)
+        database.committed(result)
     }
 
     /// Closes the client and releases the writer lock after queued writes finish.
