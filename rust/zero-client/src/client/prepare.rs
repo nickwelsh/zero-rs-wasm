@@ -83,7 +83,7 @@ impl<C: 'static> Zero<C> {
             prepared.options,
             scheduler,
             socket_factory,
-            database,
+            (database, ()),
         )
     }
 }

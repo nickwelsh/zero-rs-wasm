@@ -92,9 +92,12 @@ impl MutateRequest {
 /// `C` is what mutators are given besides their arguments, such as the
 /// logged-in user's auth data. Everything runs on the thread that made the
 /// client, driven by the [`Scheduler`] and the socket events.
-pub struct Zero<C = ()> {
+pub struct Zero<C = (), S = ()> {
     core: Rc<Core>,
     context: Rc<C>,
+    // The browser's exclusive writer lease, or () for synchronous stores.
+    #[allow(dead_code)]
+    pub(super) storage: S,
 }
 
 /// What the client keeps to replace its engine by a new one on the same
@@ -155,10 +158,12 @@ impl<C: 'static> Zero<C> {
             options,
             scheduler,
             socket_factory,
-            None,
+            (None, ()),
         )
     }
+}
 
+impl<C: 'static, S> Zero<C, S> {
     /// `new`, on the database `Zero::prepare` read, if any.
     pub(super) fn start(
         schema: Arc<Schema>,
@@ -167,7 +172,7 @@ impl<C: 'static> Zero<C> {
         options: ZeroOptions,
         scheduler: Rc<dyn Scheduler>,
         socket_factory: Option<Rc<dyn SocketFactory>>,
-        prepared: Option<PreparedDatabase>,
+        (prepared, storage): (Option<PreparedDatabase>, S),
     ) -> Result<Self, Error> {
         let context = Rc::new(context);
         let mut functions: HashMap<String, MutatorFn> = HashMap::new();
@@ -207,7 +212,11 @@ impl<C: 'static> Zero<C> {
             outcome_listeners: Rc::default(),
         });
         Core::attach(&core, &engine);
-        Ok(Zero { core, context })
+        Ok(Zero {
+            core,
+            context,
+            storage,
+        })
     }
 
     pub(super) fn engine(&self) -> Rc<Engine> {
@@ -470,7 +479,9 @@ impl<C: 'static> Zero<C> {
     pub fn dispatch<T>(&self, body: impl FnOnce() -> T) -> T {
         self.engine().event_loop.dispatch(body)
     }
+}
 
+impl<C: 'static> Zero<C> {
     /// Closes the connection. Pending mutations and queries fail, and
     /// views stop updating.
     pub fn close(&self) {
@@ -590,7 +601,7 @@ impl Core {
     }
 }
 
-impl<C> Drop for Zero<C> {
+impl<C, S> Drop for Zero<C, S> {
     /// Dropping the client closes it: otherwise its socket would stay
     /// open, and its timers run, with no client left to hear them.
     fn drop(&mut self) {

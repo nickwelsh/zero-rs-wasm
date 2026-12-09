@@ -146,7 +146,21 @@ The browser handles TLS. A page can forward `visibilitychange` to
 `zero.set_visible(!document.hidden())`. While the client is trying to
 reconnect it accepts optimistic edits. As on native, it rejects new edits
 once its disconnect timeout expires or it disconnects because the page is
-hidden. Reloading the page discards all rows and pending edits.
+hidden. With memory storage, reloading the page discards all rows and pending edits.
+
+For persistence, enable `indexeddb` and use `Zero::open_indexed_db(...).await?`
+in place of `Zero::new(...)?`, with the same arguments. It returns a
+`Zero<C, IndexedDb>` with the stored snapshot loaded and pending mutators
+replayed. Queries and optimistic mutations still run synchronously. Before
+navigating away after an edit, `zero.flush_storage().await?` waits for earlier
+IndexedDB transactions to commit. This does not wait for the server.
+
+One client at a time can write a given user/storage key and endpoint pair on
+the same origin (including across schema versions). A competing open returns
+an error; retry after the owner closes. Other replicas can open independently.
+Use HTTPS or localhost for Web Locks. `zero.close().await?` drains writes and
+releases the lock; `zero.delete().await?` instead deletes the replica under
+that lock, including pending edits. Browser storage quotas and eviction apply.
 
 ## API at a glance
 
@@ -182,12 +196,12 @@ The default build has no dependencies. Each of these is opt-in:
 | `tokio-transport` | `tokio_transport`: a scheduler and a WebSocket transport on tokio                |
 | `tls`             | `wss://` for that transport, with rustls on `ring`                               |
 | `web-transport`   | `web_transport`: browser clocks, timers, randomness, and WebSockets              |
+| `indexeddb`       | Browser transport and persistent replicas opened with `Zero::open_indexed_db`    |
 | `sqlite`          | `ZeroStorage::Sqlite`, on the system `libsqlite3`                                |
 | `sqlite-bundled`  | `sqlite`, with SQLite compiled in                                                |
 | `serde`           | `define`: typed `define_query` and `define_mutator`, and serde for `json::Value` |
 
-**Without the `sqlite` feature the client keeps nothing across restarts**:
-the default storage is memory only, so a restarted app starts with no
+The default storage is memory only, so a restarted app starts with no
 synced rows and no pending mutations. Without either transport, native apps
 bring their own event loop with `client::Scheduler` and `client::SocketFactory`.
 

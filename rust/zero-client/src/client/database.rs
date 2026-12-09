@@ -405,6 +405,23 @@ impl ReplicaDatabase {
         }
     }
 
+    /// Include a failure that stopped writes before the browser's commit
+    /// barrier was queued, or a read failure that selected the memory fallback.
+    #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+    pub(super) fn committed(
+        &self,
+        result: Result<(), StorageFailure>,
+    ) -> Result<(), StorageFailure> {
+        result.inspect_err(|f| self.fail(f.clone()))?;
+        if self.store.is_none() {
+            return Err(StorageFailure::new(
+                super::storage::StorageFailureKind::CannotOpen,
+                "Replica is running in memory",
+            ));
+        }
+        self.failure.borrow().clone().map_or(Ok(()), Err)
+    }
+
     /// Tells `client_id` about the first storage failure, until removed.
     pub(crate) fn add_failure_listener(&self, client_id: &str, listener: FailureListener) {
         self.failure_listeners

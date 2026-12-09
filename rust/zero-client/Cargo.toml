@@ -17,6 +17,13 @@ categories = ["database", "web-programming::websocket"]
 tokio-transport = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
 # Browser clocks, randomness and WebSockets on wasm32-unknown-unknown.
 web-transport = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys"]
+# Browser replica storage, including the async open and commit barrier.
+indexeddb = [
+  "web-transport",
+  "serde",
+  "serde/derive",
+  "dep:wasm-bindgen-futures",
+]
 # `wss://` for the tokio transport: rustls on `ring`, with webpki roots.
 tls = [
   "tokio-transport",
@@ -58,6 +65,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = [
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", optional = true, features = [
   "BinaryType",

@@ -150,6 +150,7 @@ pub struct DroppedDatabases {
 
 /// A client group: the clients that share a replica because they register
 /// the same mutators (`ClientGroup`).
+#[cfg_attr(feature = "indexeddb", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClientGroupRecord {
     /// The group's ID.
@@ -161,6 +162,7 @@ pub struct ClientGroupRecord {
 }
 
 /// A client that used the database (`ClientV6`).
+#[cfg_attr(feature = "indexeddb", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClientRecord {
     /// The client's ID.
@@ -172,6 +174,7 @@ pub struct ClientRecord {
 }
 
 /// A deleted client the server may not know about yet.
+#[cfg_attr(feature = "indexeddb", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientIdPair {
     /// The client's group.
@@ -197,6 +200,7 @@ impl ClientIdPair {
 pub type AggregateWrites = Vec<(String, Option<Value>)>;
 
 /// A mutation that ran on a client and the server has not confirmed.
+#[cfg_attr(feature = "indexeddb", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredMutation {
     /// The client that ran it.
@@ -217,6 +221,7 @@ pub struct StoredMutation {
 
 /// What a client group keeps: the last server snapshot and the mutations
 /// not yet in it.
+#[cfg_attr(feature = "indexeddb", derive(serde::Deserialize))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StoredGroup {
     /// The replica: every key the server synced, with its value.
@@ -230,6 +235,7 @@ pub struct StoredGroup {
 }
 
 /// What a database holds besides the groups' data, read when it opens.
+#[cfg_attr(feature = "indexeddb", derive(serde::Deserialize))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StoredClients {
     /// In the order they were added: a client joins the first that fits.
@@ -244,6 +250,7 @@ pub struct StoredClients {
 }
 
 /// A change to the database, applied in order.
+#[cfg_attr(feature = "indexeddb", derive(serde::Serialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum StorageOp {
     /// Adds the group, or updates whether it is disabled.
@@ -263,6 +270,7 @@ pub enum StorageOp {
         /// The group.
         group: String,
         /// The keys the poke changed, with their values (`None` for deleted).
+        #[cfg_attr(feature = "indexeddb", serde(serialize_with = "encode_changes"))]
         changes: Vec<(String, Option<Value>)>,
         /// Whether the poke cleared every key first.
         cleared: bool,
@@ -296,6 +304,15 @@ pub enum StorageOp {
         /// The last mutation of each client the server confirmed.
         last_mutation_ids: BTreeMap<String, f64>,
     },
+}
+
+// Keep deleting a key distinct from putting JSON null at that key.
+#[cfg(feature = "indexeddb")]
+fn encode_changes<S: serde::Serializer>(
+    changes: &[(String, Option<Value>)],
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    s.collect_seq(changes.iter().map(|(key, value)| (key, value.as_slice())))
 }
 
 /// A place that keeps a client's databases, such as a directory of SQLite
