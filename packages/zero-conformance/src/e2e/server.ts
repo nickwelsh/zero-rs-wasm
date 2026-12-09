@@ -69,6 +69,10 @@ async function readJSON(req: IncomingMessage): Promise<ReadonlyJSONValue> {
 const api = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
   try {
+    // The shared-client test rotates its read-only fixture token before editing.
+    const initial = req.headers.authorization === 'Bearer shared-test-reader';
+    const refreshed = req.headers.authorization === 'Bearer shared-test-writer';
+    const userID = initial || refreshed ? 'shared-test-user' : null;
     let response: unknown;
     if (req.method === 'POST' && url.pathname === '/query') {
       response = await handleQueryRequest({
@@ -77,10 +81,14 @@ const api = createServer(async (req, res) => {
         schema,
         query: Object.fromEntries(url.searchParams),
         body: await readJSON(req),
-        userID: null,
+        userID,
         logLevel: 'info',
       });
     } else if (req.method === 'POST' && url.pathname === '/mutate') {
+      if (initial) {
+        res.writeHead(403).end('Fixture token cannot write');
+        return;
+      }
       response = await handleMutateRequest({
         dbProvider,
         handler: transact =>
@@ -94,7 +102,7 @@ const api = createServer(async (req, res) => {
           ),
         query: Object.fromEntries(url.searchParams),
         body: await readJSON(req),
-        userID: null,
+        userID,
         logLevel: 'info',
       });
     } else {

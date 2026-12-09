@@ -177,14 +177,14 @@ jobs:
           cargo install wasm-bindgen-cli --locked --version "${version#v}"
           CHROMEDRIVER=$(command -v chromedriver) cargo test --locked --target wasm32-unknown-unknown -p zero-codegen-tests --test browser -- --include-ignored
       - uses: ./.github/actions/playwright-install
-      - name: IndexedDB reload against zero-cache
+      - name: IndexedDB reload and shared-client recovery against zero-cache
         working-directory: rust
         env:
           ZERO_E2E_PG: postgresql://postgres:postgres@127.0.0.1:5432/postgres
         run: |
           cargo build --locked --target wasm32-unknown-unknown -p zero-codegen-tests --example indexeddb_reload
           wasm-bindgen --target web --out-dir target/indexeddb-web target/wasm32-unknown-unknown/debug/examples/indexeddb_reload.wasm
-          node --test codegen-tests/tests/browser/reload.mjs
+          node --test codegen-tests/tests/browser/*.mjs
       - name: zero-cache log
         if: failure()
         run: cat "$RUNNER_TEMP/server.log"
