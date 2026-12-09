@@ -57,7 +57,7 @@ export async function cacheGate(t) {
       socket.on('error', () => socket.destroy());
       function forward(prefix) {
         connections++;
-        const upstream = net.connect(Number(cache.port), cache.hostname);
+        const upstream = net.connect(Number(cache.port || 80), cache.hostname);
         socket.on('close', () => upstream.destroy());
         upstream.on('close', () => socket.destroy());
         upstream.on('error', () => socket.destroy());
@@ -79,7 +79,12 @@ export async function cacheGate(t) {
         if (id !== mode) return socket.destroy();
         const attempt = {
           reject: () => socket.destroy(),
-          release: () => forward(prefix),
+          release() {
+            if (socket.destroyed || held.get(id) !== attempt) return false;
+            held.delete(id);
+            forward(prefix);
+            return true;
+          },
         };
         held.set(id, attempt);
         socket.once('close', () => {

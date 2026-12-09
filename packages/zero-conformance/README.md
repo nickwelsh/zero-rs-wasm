@@ -62,7 +62,7 @@ browser process crash.
 To isolate the two-tab race, run both controlled schedules from `rust/`:
 
 ```sh
-VITEST_BROWSER=chromium node --test --test-name-pattern='two-tab ordering' \
+VITEST_BROWSER=chromium node --test --test-name-pattern='B retries$' \
   --test-reporter=spec codegen-tests/tests/browser/parity/run.mjs
 ```
 

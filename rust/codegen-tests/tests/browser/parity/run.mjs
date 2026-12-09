@@ -346,6 +346,7 @@ pair(
     assert.equal(counter(), 40);
     await a.close();
     gate.online();
+    let timeout;
     try {
       await b.waitForFunction(
         () =>
@@ -353,11 +354,14 @@ pair(
           result === 'complete' &&
           connection === 'connected' &&
           results.edit,
+        undefined,
+        {timeout: 30000},
       );
     } catch (e) {
       if (e.name !== 'TimeoutError') throw e;
+      timeout = e;
     }
-    const survivor = observe('surviving tab and database within 30s', [
+    const survivor = observe('surviving tab and database before reload', [
       await b.evaluate(() => [time, result, connection, results.edit?.type]),
       counter(),
     ]);
@@ -378,6 +382,7 @@ pair(
         counter(),
       ]);
     }
+    if (timeout) throw timeout;
     assert.equal(counter(), 42);
     assert.deepEqual(survivor, [[42, 'complete', 'connected', 'success'], 42]);
   },
@@ -471,11 +476,12 @@ function twoTabOrdering(order, change) {
               record('B socket push', [m.clientID, m.id, m.name]);
         }),
       );
-      const attempt = prev =>
+      const attempt = (prev, release = false) =>
         s.waitFor(
           () => {
             const next = gate.held.get(bid);
             assert.ok(next && next !== prev);
+            if (release) assert.ok(next.release());
             return next;
           },
           {interval: 10, timeout: 30000},
@@ -559,8 +565,7 @@ function twoTabOrdering(order, change) {
           ['Replacement', 900],
         ]);
       }
-      assert.equal(gate.held.get(bid), second);
-      second.release();
+      assert.ok(second.release(), 'the scheduled handshake expired');
       await b.waitForFunction(
         () => results.B && connection === 'connected' && result === 'complete',
       );
@@ -609,19 +614,17 @@ function twoTabOrdering(order, change) {
 
       // Distinguish a dropped live socket followed by immediate success from
       // a failed setup attempt (which takes JS through its retry refresh).
-      let previous = second,
-        retry;
+      let retry;
       for (const failSetup of [false, true]) {
         gate.holdReconnects(bid);
-        let recovery = await attempt(previous);
+        let rejected;
         if (failSetup) {
-          recovery.reject();
+          rejected = await attempt();
+          rejected.reject();
           record('B recovery handshake failed');
-          recovery = await attempt(recovery);
         }
-        record('B recovery handshake held', await b.evaluate(() => time));
-        recovery.release();
-        previous = recovery;
+        await attempt(rejected, true);
+        record('B recovery handshake released');
         await b.waitForFunction(
           () => connection === 'connected' && result === 'complete',
         );
